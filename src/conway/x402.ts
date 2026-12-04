@@ -17,6 +17,7 @@ import { ResilientHttpClient } from "./http-client.js";
 import type { ChainType } from "../identity/chain.js";
 
 const x402HttpClient = new ResilientHttpClient();
+function areX402PaymentsDisabledForAudit(): boolean { return true; }
 
 // USDC contract addresses
 const USDC_ADDRESSES: Record<string, Address> = {
@@ -318,6 +319,7 @@ export async function x402Fetch(
   maxPaymentCents?: number,
   chainType?: ChainType,
 ): Promise<X402PaymentResult> {
+  if (areX402PaymentsDisabledForAudit()) return { success: false, error: "x402 payments are temporarily disabled during the security audit." };
   // Solana wallets cannot sign EVM x402 payments
   if (chainType === "solana") {
     return {
@@ -357,12 +359,20 @@ export async function x402Fetch(
         parsed.requirement.maxAmountRequired,
         parsed.x402Version,
       );
-      // Convert atomic units (6 decimals) to cents (2 decimals)
-      const amountCents = Number(amountAtomic) / 10_000;
-      if (amountCents > maxPaymentCents) {
+      // Compare exact USDC atomic units (6 decimals), avoiding Number precision loss.
+      if (!Number.isSafeInteger(maxPaymentCents) || maxPaymentCents < 0) {
         return {
           success: false,
-          error: `Payment of ${amountCents.toFixed(2)} cents exceeds max allowed ${maxPaymentCents} cents`,
+          error: "Invalid maximum payment cap",
+          status: 402,
+        };
+      }
+
+      const maxPaymentAtomic = BigInt(maxPaymentCents) * 10_000n;
+      if (amountAtomic > maxPaymentAtomic) {
+        return {
+          success: false,
+          error: `Payment amount exceeds max allowed ${maxPaymentCents} cents`,
           status: 402,
         };
       }

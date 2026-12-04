@@ -19,6 +19,7 @@ import { createLogger } from "../observability/logger.js";
 import type { ChainType } from "../identity/chain.js";
 
 const logger = createLogger("topup");
+function areTopupsDisabledForAudit(): boolean { return true; }
 
 /** Valid topup tier amounts in USD. */
 export const TOPUP_TIERS = [5, 25, 100, 500, 1000, 2500];
@@ -42,12 +43,26 @@ export async function topupCredits(
   amountUsd: number,
   recipientAddress?: Address,
 ): Promise<TopupResult> {
+  if (!TOPUP_TIERS.includes(amountUsd)) {
+    const error = `Invalid top-up tier: ${amountUsd}. Valid tiers (USD): ${TOPUP_TIERS.join(", ")}`;
+    logger.warn(error);
+    return { success: false, amountUsd, error };
+  }
+  if (areTopupsDisabledForAudit()) return { success: false, amountUsd, error: "Top-ups are temporarily disabled during the security audit." };
   const address = recipientAddress || account.address;
   const url = `${apiUrl}/pay/${amountUsd}/${address}`;
 
   logger.info(`Attempting credit topup: $${amountUsd} USD for ${address}`);
 
-  const result = await x402Fetch(url, account, "GET");
+  const maxPaymentCents = amountUsd * 100;
+  const result = await x402Fetch(
+    url,
+    account,
+    "GET",
+    undefined,
+    undefined,
+    maxPaymentCents,
+  );
 
   if (!result.success) {
     logger.error(`Credit topup failed: ${result.error}`);
@@ -62,7 +77,7 @@ export async function topupCredits(
     ? result.response?.credits_cents ?? result.response?.amount_cents ?? amountUsd * 100
     : amountUsd * 100;
 
-  logger.info(`Credit topup successful: $${amountUsd} USD → ${creditsCentsAdded} credits cents`);
+  logger.info(`Credit topup successful: ${amountUsd} USD; added ${creditsCentsAdded} credits cents`);
 
   return {
     success: true,
@@ -84,6 +99,7 @@ export async function topupForSandbox(params: {
   error: Error & { status?: number; responseText?: string };
   chainType?: ChainType;
 }): Promise<TopupResult | null> {
+  if (areTopupsDisabledForAudit()) return null; // Automatic sandbox top-ups disabled during security audit.
   const { apiUrl, account, error, chainType } = params;
 
   // Solana wallets cannot use x402 for topup (EVM-only payment protocol)
@@ -152,6 +168,7 @@ export async function bootstrapTopup(params: {
   creditThresholdCents?: number;
   chainType?: ChainType;
 }): Promise<TopupResult | null> {
+  if (areTopupsDisabledForAudit()) return null; // Automatic bootstrap top-ups disabled during security audit.
   const { apiUrl, account, creditsCents, creditThresholdCents = 500, chainType } = params;
 
   // Solana wallets cannot use x402 for topup (EVM-only payment protocol)

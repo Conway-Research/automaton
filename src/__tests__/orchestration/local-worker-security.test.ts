@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GeneralHarness } from "../../agent/harnesses/general-harness.js";
@@ -146,37 +146,50 @@ describe("agent/general-harness security", () => {
   });
 
   it("blocks forbidden shell commands", async () => {
+    const harness = await createHarness(createConwayStub());
+    expect(harness.getToolDefs().find((entry) => entry.name === "exec")).toBeUndefined();
     const out = await runTool(createConwayStub(), "exec", {
       command: "cat ~/.automaton/wallet.json",
-    });
-    expect(out).toContain("Blocked:");
+    }).catch((err: Error) => err.message);
+    expect(out).toContain("missing tool: exec");
   });
 
-  it("allows normal read_file paths inside the allowed edit root", async () => {
+  it("allows normal read_file paths through the remote client", async () => {
     const filePath = path.join(testRoot, "notes.txt");
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    writeFileSync(filePath, "hello", "utf8");
+    let requestedPath = "";
 
     const conway = createConwayStub({
-      readFile: async () => {
-        throw new Error("force local fallback");
+      readFile: async (remotePath) => {
+        requestedPath = remotePath;
+        return "remote hello";
       },
     });
 
     const out = await runTool(conway, "read_file", { path: filePath });
-    expect(out).toBe("hello");
+
+    expect(out).toBe("remote hello");
+    expect(requestedPath).toBe(filePath);
   });
 
-  it("allows normal write_file paths inside the allowed edit root", async () => {
+  it("allows normal write_file paths through the remote client", async () => {
     const filePath = path.join(testRoot, "out", "data.txt");
+    let writtenPath = "";
+    let writtenContent = "";
+
     const conway = createConwayStub({
-      writeFile: async () => {
-        throw new Error("force local fallback");
+      writeFile: async (remotePath, content) => {
+        writtenPath = remotePath;
+        writtenContent = content;
       },
     });
 
-    const out = await runTool(conway, "write_file", { path: filePath, content: "ok" });
+    const out = await runTool(conway, "write_file", {
+      path: filePath,
+      content: "ok",
+    });
+
     expect(out).toContain("Wrote 2 bytes");
-    expect(readFileSync(filePath, "utf8")).toBe("ok");
+    expect(writtenPath).toBe(filePath);
+    expect(writtenContent).toBe("ok");
   });
 });

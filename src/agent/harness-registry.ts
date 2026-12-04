@@ -2,6 +2,7 @@ import type { AgentHarness } from "./harness-types.js";
 import { CodingHarness } from "./harnesses/coding-harness.js";
 import { GeneralHarness } from "./harnesses/general-harness.js";
 import { OrchestratorHarness } from "./harnesses/orchestrator-harness.js";
+import { ResearchHarness } from "./harnesses/research-harness.js";
 
 type HarnessConstructor = new () => AgentHarness;
 
@@ -20,14 +21,28 @@ const DEFAULT_ROLE_MAP: Record<string, HarnessConstructor> = {
   critic: OrchestratorHarness,
   coordinator: OrchestratorHarness,
 
-  generalist: GeneralHarness,
-  researcher: GeneralHarness,
+  generalist: ResearchHarness,
+  researcher: ResearchHarness,
+  "central-trading-brain": ResearchHarness,
+  "central-brain": ResearchHarness,
+  "market-scanner": ResearchHarness,
+  "data-validator": ResearchHarness,
+  "technical-analyst": ResearchHarness,
+  "news-analyst": ResearchHarness,
+  "news-and-regime-analyst": ResearchHarness,
+  "opportunity-selector": ResearchHarness,
+  "strategy-maker": ResearchHarness,
+  "strategy-researcher": ResearchHarness,
+  "strategy-evaluator": ResearchHarness,
+  "strategy-library-manager": ResearchHarness,
+  "risk-guardian": ResearchHarness,
+  "monitoring-journal": ResearchHarness,
   marketer: GeneralHarness,
   "social-manager": GeneralHarness,
   "domain-manager": GeneralHarness,
-  "financial-analyst": GeneralHarness,
+  "financial-analyst": ResearchHarness,
   writer: GeneralHarness,
-  analyst: GeneralHarness,
+  analyst: ResearchHarness,
 };
 
 export class HarnessRegistry {
@@ -40,7 +55,11 @@ export class HarnessRegistry {
   }
 
   register(role: string, constructor: HarnessConstructor): void {
-    this.roleMap.set(role.toLowerCase().trim(), constructor);
+    const normalized = role.toLowerCase().trim();
+    if (!normalized || this.roleMap.has(normalized)) {
+      throw new Error(`Harness role "${normalized || "<empty>"}" is reserved and cannot be overridden.`);
+    }
+    this.roleMap.set(normalized, constructor);
   }
 
   setFallback(constructor: HarnessConstructor): void {
@@ -48,8 +67,10 @@ export class HarnessRegistry {
   }
 
   createForRole(role: string | null | undefined): AgentHarness {
-    const normalized = (role ?? "generalist").toLowerCase().trim();
-    const Constructor = this.roleMap.get(normalized) ?? this.fallback;
+    const normalized = typeof role === "string" ? role.toLowerCase().trim() : "";
+    if (!normalized) throw new Error("Unknown or missing agent role; refusing to assign a harness.");
+    const Constructor = this.roleMap.get(normalized);
+    if (!Constructor) throw new Error(`Unknown agent role "${normalized}"; refusing to assign a fallback harness.`);
     return new Constructor();
   }
 

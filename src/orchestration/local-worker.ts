@@ -25,6 +25,7 @@ import type {
 } from "../types.js";
 import type { Database } from "better-sqlite3";
 import type { PolicyEngine } from "../agent/policy-engine.js";
+import type { MarketDataFreshnessPolicy, ReadOnlyMarketDataClient } from "../market-data/contract.js";
 
 const logger = createLogger("orchestration.local-worker");
 const DEFAULT_ALLOWED_EDIT_ROOT = process.cwd();
@@ -43,6 +44,8 @@ interface LocalWorkerConfig {
   policyEngine?: PolicyEngine;
   spendTracker?: SpendTrackerInterface;
   inputSource?: InputSource;
+  marketDataClient?: ReadOnlyMarketDataClient;
+  marketDataFreshness?: MarketDataFreshnessPolicy;
 }
 
 export class LocalWorkerPool {
@@ -128,6 +131,8 @@ export class LocalWorkerPool {
       policyEngine: this.config.policyEngine,
       spendTracker: this.config.spendTracker,
       inputSource: this.config.inputSource,
+      marketDataClient: this.config.marketDataClient,
+      marketDataFreshness: this.config.marketDataFreshness,
     };
 
     if (this.config.maxTurns) {

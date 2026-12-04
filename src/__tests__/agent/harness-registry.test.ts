@@ -28,10 +28,10 @@ describe("agent/HarnessRegistry", () => {
     expect(registry.getHarnessIdForRole("orchestrator")).toBe("orchestrator");
   });
 
-  it("falls back to the general harness for unknown roles", () => {
+  it("fails closed for unknown or missing roles", () => {
     const registry = new HarnessRegistry();
-    expect(registry.getHarnessIdForRole("unknown-role")).toBe("general");
-    expect(registry.getHarnessIdForRole(null)).toBe("general");
+    expect(() => registry.getHarnessIdForRole("unknown-role")).toThrow(/Unknown agent role/);
+    expect(() => registry.getHarnessIdForRole(null)).toThrow(/Unknown or missing/);
   });
 
   it("treats role lookups as case-insensitive", () => {
@@ -39,16 +39,16 @@ describe("agent/HarnessRegistry", () => {
     expect(registry.getHarnessIdForRole("ExEcUtOr")).toBe("coding");
   });
 
-  it("allows custom registrations to override defaults", () => {
+  it("prevents custom registrations from overriding built-in security roles", () => {
     const registry = new HarnessRegistry();
-    registry.register("executor", DummyHarness);
-    expect(registry.getHarnessIdForRole("executor")).toBe("dummy");
+    expect(() => registry.register("executor", DummyHarness)).toThrow(/reserved/);
+    expect(registry.getHarnessIdForRole("executor")).toBe("coding");
   });
 
   it("lists mappings with harness ids", () => {
     const registry = new HarnessRegistry();
     const mappings = registry.listMappings();
-    expect(mappings.some((mapping) => mapping.role === "generalist" && mapping.harnessId === "general")).toBe(true);
+    expect(mappings.some((mapping) => mapping.role === "generalist" && mapping.harnessId === "research")).toBe(true);
     expect(mappings.some((mapping) => mapping.role === "executor" && mapping.harnessId === "coding")).toBe(true);
   });
 });

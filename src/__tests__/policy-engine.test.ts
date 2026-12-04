@@ -599,7 +599,7 @@ describe("Tool call IDs", () => {
       inference,
     };
 
-    const result = await executeTool("check_credits", {}, tools, context);
+    const result = await executeTool("check_credits", {}, tools, context, undefined, undefined, { role: "automaton" });
 
     // ULID is 26 chars, base32 encoded
     expect(result.id).toHaveLength(26);
@@ -667,6 +667,7 @@ describe("executeTool with PolicyEngine", () => {
       context,
       engine,
       turnContext,
+      { role: "automaton" },
     );
 
     expect(result.error).toContain("Policy denied");
@@ -690,7 +691,7 @@ describe("executeTool with PolicyEngine", () => {
     };
 
     // No policyEngine or turnContext - backward compatible
-    const result = await executeTool("check_credits", {}, tools, context);
+    const result = await executeTool("check_credits", {}, tools, context, undefined, undefined, { role: "automaton" });
 
     expect(result.error).toBeUndefined();
     expect(result.result).toContain("Credit balance");
@@ -726,9 +727,96 @@ describe("executeTool with PolicyEngine", () => {
       context,
       engine,
       turnContext,
+      { role: "automaton" },
     );
 
     expect(result.error).toBeUndefined();
     expect(result.result).toContain("Credit balance");
+  });
+});
+
+// Financial operations must fail closed when either security context is absent.
+describe("executeTool financial fail-closed context", () => {
+  const financialToolNames = [
+    "transfer_credits",
+    "fund_child",
+    "x402_fetch",
+  ];
+
+  it("does not execute financial tools when the policy engine is missing", async () => {
+    const context = { config: { sandboxId: "test-sandbox-id" } } as ToolContext;
+    const turnContext = {
+      inputSource: "creator" as InputSource,
+      turnToolCallCount: 0,
+      sessionSpend: createMockSpendTracker(),
+    };
+
+    for (const name of financialToolNames) {
+      let executed = false;
+      const tool = createMockTool({
+        name,
+        category: "financial",
+        execute: async () => {
+          executed = true;
+          return "executed";
+        },
+      });
+
+      const result = await executeTool(
+        name,
+        {},
+        [tool],
+        context,
+        undefined,
+        turnContext,
+        { role: "automaton" },
+      );
+
+      if (name === "fund_child") {
+        expect(result.error).toContain("Permission denied: this capability is not available");
+      } else {
+        expect(result.error).toContain("Financial tool blocked");
+      }
+      expect(executed).toBe(false);
+    }
+  });
+
+  it("does not execute financial tools when turn context is missing", async () => {
+    const context = { config: { sandboxId: "test-sandbox-id" } } as ToolContext;
+    const policyDb = createRawTestDb();
+    const engine = new PolicyEngine(policyDb, []);
+
+    try {
+      for (const name of financialToolNames) {
+        let executed = false;
+        const tool = createMockTool({
+          name,
+          category: "financial",
+          execute: async () => {
+            executed = true;
+            return "executed";
+          },
+        });
+
+        const result = await executeTool(
+          name,
+          {},
+          [tool],
+          context,
+          engine,
+          undefined,
+          { role: "automaton" },
+        );
+
+        if (name === "fund_child") {
+          expect(result.error).toContain("Permission denied: this capability is not available");
+        } else {
+          expect(result.error).toContain("Financial tool blocked");
+        }
+        expect(executed).toBe(false);
+      }
+    } finally {
+      policyDb.close();
+    }
   });
 });

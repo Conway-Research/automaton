@@ -11,11 +11,13 @@ import type {
   InferenceToolCall,
   InputSource,
   SpendTrackerInterface,
+  ToolCategory,
   ToolContext,
 } from "../types.js";
 import type { AgentWorkspace } from "../orchestration/workspace.js";
 import { getTasksByGoal } from "../state/database.js";
 import type { PolicyEngine } from "./policy-engine.js";
+import type { MarketDataFreshnessPolicy, ReadOnlyMarketDataClient } from "../market-data/contract.js";
 
 export interface AgentHarness {
   readonly id: string;
@@ -31,6 +33,8 @@ export interface HarnessTool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  category?: ToolCategory;
+  source?: AutomatonTool["source"];
   execute: (args: Record<string, unknown>) => Promise<string>;
 }
 
@@ -52,6 +56,8 @@ export interface HarnessContext {
   policyEngine?: PolicyEngine;
   spendTracker?: SpendTrackerInterface;
   inputSource?: InputSource;
+  marketDataClient?: ReadOnlyMarketDataClient;
+  marketDataFreshness?: MarketDataFreshnessPolicy;
 }
 
 export interface WorkerInferenceClient {

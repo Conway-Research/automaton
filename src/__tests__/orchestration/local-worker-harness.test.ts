@@ -247,7 +247,7 @@ describe("orchestration/LocalWorkerPool harness integration", () => {
         {
           title: "Implement planned subtask",
           description: "Carry out the planned implementation step.",
-          agentRole: "executor",
+          agentRole: "writer",
           dependencies: [],
           estimatedCostCents: 100,
           priority: 55,
@@ -293,7 +293,9 @@ describe("orchestration/LocalWorkerPool harness integration", () => {
     });
 
     const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
     process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
     try {
       const pool = new LocalWorkerPool({
         db,
@@ -308,6 +310,11 @@ describe("orchestration/LocalWorkerPool harness integration", () => {
       await (pool as any).runWorker("worker-test", task, new AbortController().signal);
     } finally {
       process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) {
+        delete process.env.USERPROFILE;
+      } else {
+        process.env.USERPROFILE = originalUserProfile;
+      }
     }
 
     const row = getTaskById(db, task.id);
@@ -317,7 +324,7 @@ describe("orchestration/LocalWorkerPool harness integration", () => {
     const delegated = db.prepare(
       "SELECT parent_id AS parentId, title, agent_role AS agentRole FROM task_graph WHERE goal_id = ? AND parent_id = ?",
     ).all("goal-1", "task-orchestrator-run") as Array<{ parentId: string; title: string; agentRole: string | null }>;
-    expect(delegated.some((entry) => entry.title === "Implement planned subtask" && entry.agentRole === "executor")).toBe(true);
+    expect(delegated.some((entry) => entry.title === "Implement planned subtask" && entry.agentRole === "writer")).toBe(true);
 
     const planDir = path.join(tempHome, ".automaton", "workspace", "goal-1", "subplans", "task-orchestrator-run");
     expect(fs.existsSync(path.join(planDir, "plan.json"))).toBe(true);

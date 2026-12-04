@@ -18,7 +18,8 @@ async function main(): Promise<void> {
       await import("./commands/logs.js");
       break;
     case "fund":
-      await import("./commands/fund.js");
+      console.error("Blocked: CLI funding is disabled during the ExnessAI security audit.");
+      process.exitCode = 1;
       break;
     case "send":
       await import("./commands/send.js");
@@ -30,7 +31,7 @@ Conway Automaton CLI - Creator Tools
 Usage:
   automaton-cli status              Show automaton status
   automaton-cli logs [--tail N]     View automaton logs
-  automaton-cli fund <amount> [--to 0x...]  Transfer Conway credits
+
   automaton-cli send <to-address> <message> Send a social message
 `);
   }

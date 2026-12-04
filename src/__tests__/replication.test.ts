@@ -98,9 +98,6 @@ describe("spawnChild", () => {
     parentAddress: identity.address,
   };
 
-  const validAddress = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-  const zeroAddress = "0x" + "0".repeat(40);
-
   beforeEach(() => {
     conway = new MockConwayClient();
     db = createTestDb();
@@ -110,99 +107,32 @@ describe("spawnChild", () => {
     vi.restoreAllMocks();
   });
 
-  it("validates wallet address before creating child record", async () => {
-    // Mock exec to return valid wallet address on init
-    vi.spyOn(conway, "exec").mockImplementation(async (command: string) => {
-      if (command.includes("--init")) {
-        return { stdout: `Wallet initialized: ${validAddress}`, stderr: "", exitCode: 0 };
-      }
-      return { stdout: "ok", stderr: "", exitCode: 0 };
-    });
+  it("blocks child spawning before database or Conway side effects", async () => {
+    const getChildrenSpy = vi.spyOn(db, "getChildren");
+    const createSandboxSpy = vi.spyOn(conway, "createSandbox");
+    const execSpy = vi.spyOn(conway, "exec");
+    const deleteSandboxSpy = vi.spyOn(conway, "deleteSandbox");
 
-    const child = await spawnChild(conway, identity, db, genesis);
+    const expectedError =
+      "Child spawning is disabled during the ExnessAI security audit.";
 
-    expect(child.address).toBe(validAddress);
-    expect(child.status).toBe("spawning");
-  });
+    // Verify the legacy path is blocked.
+    await expect(
+      spawnChild(conway, identity, db, genesis),
+    ).rejects.toThrow(expectedError);
 
-  it("throws on zero address from init", async () => {
-    vi.spyOn(conway, "exec").mockImplementation(async (command: string) => {
-      if (command.includes("--init")) {
-        return { stdout: `Wallet: ${zeroAddress}`, stderr: "", exitCode: 0 };
-      }
-      return { stdout: "ok", stderr: "", exitCode: 0 };
-    });
+    // Verify supplying a lifecycle cannot bypass the lockdown.
+    await expect(
+      spawnChild(conway, identity, db, genesis, {} as ChildLifecycle),
+    ).rejects.toThrow(expectedError);
 
-    await expect(spawnChild(conway, identity, db, genesis))
-      .rejects.toThrow("Child wallet address invalid");
-  });
-
-  it("throws when init returns no wallet address", async () => {
-    vi.spyOn(conway, "exec").mockImplementation(async (command: string) => {
-      if (command.includes("--init")) {
-        return { stdout: "initialization complete, no wallet", stderr: "", exitCode: 0 };
-      }
-      return { stdout: "ok", stderr: "", exitCode: 0 };
-    });
-
-    await expect(spawnChild(conway, identity, db, genesis))
-      .rejects.toThrow("Child wallet address invalid");
-  });
-
-  it("propagates error on exec failure without calling deleteSandbox", async () => {
-    const deleteSpy = vi.spyOn(conway, "deleteSandbox");
-
-    // Make the first exec (apt-get install) fail
-    vi.spyOn(conway, "exec").mockRejectedValue(new Error("Install failed"));
-
-    await expect(spawnChild(conway, identity, db, genesis))
-      .rejects.toThrow();
-
-    // Sandbox deletion is disabled — should not attempt cleanup
-    expect(deleteSpy).not.toHaveBeenCalled();
-  });
-
-  it("propagates error on wallet validation failure without calling deleteSandbox", async () => {
-    const deleteSpy = vi.spyOn(conway, "deleteSandbox");
-
-    vi.spyOn(conway, "exec").mockImplementation(async (command: string) => {
-      if (command.includes("--init")) {
-        return { stdout: `Wallet: ${zeroAddress}`, stderr: "", exitCode: 0 };
-      }
-      return { stdout: "ok", stderr: "", exitCode: 0 };
-    });
-
-    await expect(spawnChild(conway, identity, db, genesis))
-      .rejects.toThrow("Child wallet address invalid");
-
-    // Sandbox deletion is disabled — should not attempt cleanup
-    expect(deleteSpy).not.toHaveBeenCalled();
-  });
-
-  it("does not mask original error if deleteSandbox also throws", async () => {
-    vi.spyOn(conway, "deleteSandbox").mockRejectedValue(new Error("delete also failed"));
-
-    // Make exec fail
-    vi.spyOn(conway, "exec").mockRejectedValue(new Error("Install failed"));
-
-    // Original error should propagate, not the deleteSandbox error
-    await expect(spawnChild(conway, identity, db, genesis))
-      .rejects.toThrow(/Install failed/);
-  });
-
-  it("does not call deleteSandbox if createSandbox itself fails", async () => {
-    const deleteSpy = vi.spyOn(conway, "deleteSandbox");
-    vi.spyOn(conway, "createSandbox").mockRejectedValue(new Error("Sandbox creation failed"));
-
-    await expect(spawnChild(conway, identity, db, genesis))
-      .rejects.toThrow("Sandbox creation failed");
-
-    expect(deleteSpy).not.toHaveBeenCalled();
+    // No database lookup or Conway sandbox/execution calls are permitted.
+    expect(getChildrenSpy).not.toHaveBeenCalled();
+    expect(createSandboxSpy).not.toHaveBeenCalled();
+    expect(execSpy).not.toHaveBeenCalled();
+    expect(deleteSandboxSpy).not.toHaveBeenCalled();
   });
 });
-
-// ─── SandboxCleanup ──────────────────────────────────────────
-
 describe("SandboxCleanup", () => {
   let conway: MockConwayClient;
   let db: AutomatonDatabase;

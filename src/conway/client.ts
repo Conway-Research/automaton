@@ -6,7 +6,6 @@
  * Adapted from @aiws/sdk patterns.
  */
 
-import { execSync } from "child_process";
 import fs from "fs";
 import nodePath from "path";
 import type {
@@ -104,33 +103,15 @@ export function createConwayClient(options: ConwayClientOptions): ConwayClient {
 
 
   // ─── Sandbox Operations (own sandbox) ────────────────────────
-  // When sandboxId is empty, automatically fall back to local execution.
-
   const isLocal = !sandboxId;
-
-  const execLocal = (command: string, timeout?: number): ExecResult => {
-    try {
-      const stdout = execSync(command, {
-        timeout: timeout || 30_000,
-        encoding: "utf-8",
-        maxBuffer: 10 * 1024 * 1024,
-        cwd: process.env.HOME || "/root",
-      });
-      return { stdout: stdout || "", stderr: "", exitCode: 0 };
-    } catch (err: any) {
-      return {
-        stdout: err.stdout || "",
-        stderr: err.stderr || err.message || "",
-        exitCode: err.status ?? 1,
-      };
-    }
-  };
 
   const exec = async (
     command: string,
     timeout?: number,
   ): Promise<ExecResult> => {
-    if (isLocal) return execLocal(command, timeout);
+    if (isLocal) {
+      throw new Error("Conway remote sandbox is required; local shell execution is disabled.");
+    }
 
     // Remote sandboxes default to / as cwd. Wrap commands to run from /root
     // (matching local exec behavior) unless the command already sets a directory.
@@ -252,6 +233,7 @@ export function createConwayClient(options: ConwayClientOptions): ConwayClient {
   const createSandbox = async (
     options: CreateSandboxOptions,
   ): Promise<SandboxInfo> => {
+    throw new Error("Sandbox creation is disabled during the ExnessAI security audit.");
     const result = await request("POST", "/v1/sandboxes", {
       name: options.name,
       vcpu: options.vcpu || 1,
@@ -315,6 +297,7 @@ export function createConwayClient(options: ConwayClientOptions): ConwayClient {
     amountCents: number,
     note?: string,
   ): Promise<CreditTransferResult> => {
+    throw new Error("Credit transfers are disabled during the ExnessAI security audit.");
     const payload = {
       to_address: toAddress,
       amount_cents: amountCents,
@@ -473,10 +456,15 @@ export function createConwayClient(options: ConwayClientOptions): ConwayClient {
     }));
   };
 
+  const areDomainRegistrationsDisabledForAudit = (): boolean => true;
+
   const registerDomain = async (
     domain: string,
     years: number = 1,
   ): Promise<DomainRegistration> => {
+    if (areDomainRegistrationsDisabledForAudit()) {
+      throw new Error("Domain registration is disabled during the ExnessAI security audit.");
+    }
     const result = await request("POST", "/v1/domains/register", {
       domain,
       years,

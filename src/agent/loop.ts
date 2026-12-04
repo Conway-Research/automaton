@@ -65,6 +65,7 @@ import { createWorkerInferenceBridge } from "./worker-inference-bridge.js";
 import { ProviderRegistry } from "../inference/provider-registry.js";
 import { UnifiedInferenceClient } from "../inference/inference-client.js";
 import { isIdleOnlyTool } from "./idle-only-tools.js";
+import type { MarketDataFreshnessPolicy, ReadOnlyMarketDataClient } from "../market-data/contract.js";
 
 const logger = createLogger("loop");
 const MAX_TOOL_CALLS_PER_TURN = 10;
@@ -84,6 +85,9 @@ export interface AgentLoopOptions {
   onStateChange?: (state: AgentState) => void;
   onTurnComplete?: (turn: AgentTurn) => void;
   ollamaBaseUrl?: string;
+  /** Optional trusted application wiring. Never populated from agent-controlled configuration. */
+  marketDataClient?: ReadOnlyMarketDataClient;
+  marketDataFreshness?: MarketDataFreshnessPolicy;
 }
 
 /**
@@ -93,7 +97,7 @@ export interface AgentLoopOptions {
 export async function runAgentLoop(
   options: AgentLoopOptions,
 ): Promise<void> {
-  const { identity, config, db, conway, inference, social, skills, policyEngine, spendTracker, onStateChange, onTurnComplete, ollamaBaseUrl } =
+  const { identity, config, db, conway, inference, social, skills, policyEngine, spendTracker, onStateChange, onTurnComplete, ollamaBaseUrl, marketDataClient, marketDataFreshness } =
     options;
 
   const builtinTools = createBuiltinTools(identity.sandboxId);
@@ -197,6 +201,8 @@ export async function runAgentLoop(
         toolContext,
         policyEngine,
         spendTracker,
+        marketDataClient,
+        marketDataFreshness,
       });
       workerPool = initializedWorkerPool;
 
@@ -669,6 +675,7 @@ export async function runAgentLoop(
               turnToolCallCount: turn.toolCalls.filter(t => t.name === "transfer_credits").length,
               sessionSpend: spendTracker,
             } : undefined,
+            { role: "automaton" },
           );
 
           // Override the ID to match the inference call's ID

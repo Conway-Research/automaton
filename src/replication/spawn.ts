@@ -52,6 +52,9 @@ export function isValidWalletAddress(address: string, chainType?: ChainType): bo
 /**
  * Spawn a child automaton in a new Conway sandbox using lifecycle state machine.
  */
+function areChildSpawningDisabledForAudit(): boolean {
+  return true;
+}
 export async function spawnChild(
   conway: ConwayClient,
   identity: AutomatonIdentity,
@@ -59,6 +62,9 @@ export async function spawnChild(
   genesis: GenesisConfig,
   lifecycle?: ChildLifecycle,
 ): Promise<ChildAutomaton> {
+  if (areChildSpawningDisabledForAudit()) {
+    throw new Error("Child spawning is disabled during the ExnessAI security audit.");
+  }
   // Check child limit from config
   const existing = db
     .getChildren()

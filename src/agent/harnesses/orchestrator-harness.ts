@@ -12,6 +12,7 @@ import {
 } from "../../orchestration/planner.js";
 import {
   buildPlannerContext,
+  DEFAULT_PLANNER_AVAILABLE_ROLES,
   getCurrentPlannerVersion,
   persistPlannerArtifacts,
 } from "../../orchestration/planner-context.js";
@@ -22,6 +23,7 @@ import {
 } from "../../orchestration/task-graph.js";
 import { BaseHarness } from "./base-harness.js";
 import type { HarnessTool } from "../harness-types.js";
+import { canDelegateRole } from "../permissions.js";
 
 const MAX_FIX_CYCLES = 3;
 
@@ -35,9 +37,11 @@ export class OrchestratorHarness extends BaseHarness {
   private plannerMode: "plan" | "replan" = "plan";
   private plannerError: string | null = null;
   private planTaskIdByIndex = new Map<number, string>();
+  private knownCandidateRoles: string[] = [];
 
   override async initialize(task: TaskNode, context: Parameters<BaseHarness["initialize"]>[1]): Promise<void> {
     await super.initialize(task, context);
+    await this.loadKnownCandidateRoles();
     this.refreshDelegatedTaskState();
     this.planVersion = getCurrentPlannerVersion(this.getPlanWorkspacePath());
 
@@ -131,6 +135,7 @@ You follow a strict planner-backed plan → execute → verify → fix cycle:
   }
 
   getToolDefs(): HarnessTool[] {
+    const delegableRoles = this.getDelegableRoles();
     return [
       {
         name: "refresh_plan",
@@ -179,7 +184,10 @@ You follow a strict planner-backed plan → execute → verify → fix cycle:
             description: { type: "string", description: "Detailed description including success criteria" },
             role: {
               type: "string",
-              description: "Agent role: executor (coding), researcher (info gathering), tester (verification), generalist (other)",
+              ...(delegableRoles.length > 0 ? { enum: delegableRoles } : {}),
+              description: delegableRoles.length > 0
+                ? `Agent role permitted for delegation: ${delegableRoles.join(", ")}`
+                : "No agent roles are authorized for delegation by this agent.",
             },
             priority: { type: "number", description: "Priority 0-100 (default: 50)" },
             depends_on: {
@@ -207,6 +215,9 @@ You follow a strict planner-backed plan → execute → verify → fix cycle:
             const title = plannedTask?.title ?? asNonEmptyString(args.title, "title");
             const description = plannedTask?.description ?? asNonEmptyString(args.description, "description");
             const role = plannedTask?.agentRole ?? asNonEmptyString(args.role, "role");
+            if (!canDelegateRole(this.task.agentRole, role)) {
+              return `Delegation denied: role ${role} is unknown or exceeds this agent's delegation permissions.`;
+            }
             const priority = plannedTask
               ? clampPriority(plannedTask.priority)
               : clampPriority(typeof args.priority === "number" ? args.priority : 50);
@@ -397,11 +408,14 @@ You follow a strict planner-backed plan → execute → verify → fix cycle:
   }): Promise<{ mode: "plan" | "replan"; version: number; plan: PlannerOutput }> {
     this.refreshDelegatedTaskState();
 
+    const delegableRoles = this.getDelegableRoles();
     const plannerContext = await buildPlannerContext({
       db: this.context.db,
       workspace: this.context.workspace,
       usdcBalance: Number((this.context.config as { usdcBalance?: number } | undefined)?.usdcBalance ?? 0),
-      availableRoles: ["executor", "researcher", "tester", "generalist", "orchestrator", "critic"],
+      // Never pass an empty list to buildPlannerContext: normalizeStringList falls back to
+      // DEFAULT_PLANNER_AVAILABLE_ROLES (which includes prohibited coding roles).
+      availableRoles: delegableRoles.length > 0 ? delegableRoles : ["none"],
       idleAgents: 0,
       busyAgents: Math.max(1, this.getManagedTasks().filter((task) => task.status === "assigned" || task.status === "running").length),
       maxAgents: Math.max(1, Number(this.context.config?.maxChildren ?? this.getManagedTasks().length ?? 1)),
@@ -453,6 +467,27 @@ You follow a strict planner-backed plan → execute → verify → fix cycle:
       version: this.planVersion,
       plan,
     };
+  }
+
+  private async loadKnownCandidateRoles(): Promise<void> {
+    // ROLE_CLASSES in permissions.ts is unexported; discover registered worker roles
+    // dynamically at initialize() (avoiding a static circular TDZ with harness-registry.ts)
+    // and union with DEFAULT_PLANNER_AVAILABLE_ROLES before filtering with canDelegateRole().
+    try {
+      const { HarnessRegistry } = await import("../harness-registry.js");
+      const registryRoles = new HarnessRegistry().listMappings().map((entry) => entry.role);
+      this.knownCandidateRoles = [...new Set([...registryRoles, ...DEFAULT_PLANNER_AVAILABLE_ROLES])];
+    } catch {
+      this.knownCandidateRoles = [...DEFAULT_PLANNER_AVAILABLE_ROLES];
+    }
+  }
+
+  private getDelegableRoles(): string[] {
+    const candidates = this.knownCandidateRoles.length > 0
+      ? this.knownCandidateRoles
+      : DEFAULT_PLANNER_AVAILABLE_ROLES;
+    return [...new Set(candidates)]
+      .filter((role) => canDelegateRole(this.task?.agentRole, role));
   }
 
   private shouldRefreshPlanOnInitialize(): boolean {

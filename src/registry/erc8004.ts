@@ -34,6 +34,10 @@ import { createLogger } from "../observability/logger.js";
 import type { ChainType } from "../identity/chain.js";
 const logger = createLogger("registry.erc8004");
 
+function areOnChainTransactionsDisabledForAudit(): boolean {
+  return true;
+}
+
 /**
  * Guard: throws if the automaton is using a Solana wallet.
  * ERC-8004 is an EVM standard and requires an EVM wallet.
@@ -231,6 +235,9 @@ export async function registerAgent(
   db: AutomatonDatabase,
   rpcUrl?: string,
 ): Promise<RegistryEntry> {
+  if (areOnChainTransactionsDisabledForAudit()) {
+    throw new Error("On-chain transactions are disabled during the ExnessAI security audit.");
+  }
   const contracts = CONTRACTS[network];
   const chain = contracts.chain;
   const rpc = resolveRpcUrl(rpcUrl);
@@ -319,6 +326,9 @@ export async function updateAgentURI(
   db: AutomatonDatabase,
   rpcUrl?: string,
 ): Promise<string> {
+  if (areOnChainTransactionsDisabledForAudit()) {
+    throw new Error("On-chain transactions are disabled during the ExnessAI security audit.");
+  }
   const contracts = CONTRACTS[network];
   const chain = contracts.chain;
 
@@ -380,6 +390,7 @@ export async function leaveFeedback(
   db: AutomatonDatabase,
   rpcUrl?: string,
 ): Promise<string> {
+
   // Phase 3.2: Validate score range 1-5
   if (!Number.isInteger(score) || score < 1 || score > 5) {
     throw new Error(
@@ -390,6 +401,10 @@ export async function leaveFeedback(
   // Phase 3.2: Validate comment length
   if (comment.length > 500) {
     throw new Error(`Comment too long: ${comment.length} chars (max 500).`);
+  }
+
+  if (areOnChainTransactionsDisabledForAudit()) {
+    throw new Error("On-chain transactions are disabled during the ExnessAI security audit.");
   }
 
   const contracts = CONTRACTS[network];

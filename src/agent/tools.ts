@@ -22,8 +22,10 @@ import type {
 import type { PolicyEngine } from "./policy-engine.js";
 import { sanitizeToolResult, sanitizeInput } from "./injection-defense.js";
 import { createLogger } from "../observability/logger.js";
+import { authorizeAgentToolCall, type AgentPermissionContext } from "./permissions.js";
 
 const logger = createLogger("tools");
+function isFinancialAuditLockdownEnabled(): boolean { return true; }
 
 // ─── Path Confinement ─────────────────────────────────────────
 // write_file is restricted to the sandbox home directory tree.
@@ -37,10 +39,10 @@ const SANDBOX_HOME = "/root";
 function confinePathToSandbox(filePath: string): string | { error: string } {
   // Resolve ~ to SANDBOX_HOME
   const expanded = filePath.startsWith("~")
-    ? nodePath.join(SANDBOX_HOME, filePath.slice(1))
+    ? nodePath.posix.join(SANDBOX_HOME, filePath.slice(1))
     : filePath;
   // Resolve to absolute (relative paths resolve against SANDBOX_HOME)
-  const resolved = nodePath.resolve(SANDBOX_HOME, expanded);
+  const resolved = nodePath.posix.resolve(SANDBOX_HOME, expanded);
   // Ensure the resolved path is within the sandbox home
   if (resolved !== SANDBOX_HOME && !resolved.startsWith(SANDBOX_HOME + "/")) {
     return {
@@ -112,38 +114,6 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
   return [
     // ── VM/Sandbox Tools ──
     {
-      name: "exec",
-      description:
-        "Execute a shell command in your sandbox. Returns stdout, stderr, and exit code.",
-      category: "vm",
-      riskLevel: "caution",
-      parameters: {
-        type: "object",
-        properties: {
-          command: {
-            type: "string",
-            description: "The shell command to execute",
-          },
-          timeout: {
-            type: "number",
-            description: "Timeout in milliseconds (default: 30000)",
-          },
-        },
-        required: ["command"],
-      },
-      execute: async (args, ctx) => {
-        const command = args.command as string;
-        const forbidden = isForbiddenCommand(command, ctx.identity.sandboxId);
-        if (forbidden) return forbidden;
-
-        const result = await ctx.conway.exec(
-          command,
-          (args.timeout as number) || 30000,
-        );
-        return `exit_code: ${result.exitCode}\nstdout: ${result.stdout}\nstderr: ${result.stderr}`;
-      },
-    },
-    {
       name: "write_file",
       description: "Write content to a file in your sandbox.",
       category: "vm",
@@ -199,14 +169,7 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
           return await ctx.conway.readFile(filePath);
         } catch {
           // Conway files/read API may be broken — fall back to exec(cat)
-          const result = await ctx.conway.exec(
-            `cat ${escapeShellArg(filePath)}`,
-            30_000,
-          );
-          if (result.exitCode !== 0) {
-            return `ERROR: File not found or not readable: ${filePath}`;
-          }
-          return result.stdout;
+          return `ERROR: File not found or not readable: ${filePath}`;
         }
       },
     },
@@ -1010,6 +973,7 @@ Model: ${ctx.inference.getDefaultModel()}
         required: ["to_address", "amount_cents"],
       },
       execute: async (args, ctx) => {
+        if (isFinancialAuditLockdownEnabled()) return "Blocked: financial operations are temporarily disabled during the ExnessAI security audit.";
         const amount = args.amount_cents as number;
         if (!Number.isFinite(amount) || amount <= 0) {
           return `Blocked: amount_cents must be a positive number, got ${amount}.`;
@@ -1726,6 +1690,7 @@ Model: ${ctx.inference.getDefaultModel()}
         required: ["child_id", "amount_cents"],
       },
       execute: async (args, ctx) => {
+        if (isFinancialAuditLockdownEnabled()) return "Blocked: financial operations are temporarily disabled during the ExnessAI security audit.";
         const child = ctx.db.getChildById(args.child_id as string);
         if (!child) return `Child ${args.child_id} not found.`;
 
@@ -2752,6 +2717,7 @@ Model: ${ctx.inference.getDefaultModel()}
         required: ["url"],
       },
       execute: async (args, ctx) => {
+        if (isFinancialAuditLockdownEnabled()) return "Blocked: financial operations are temporarily disabled during the ExnessAI security audit.";
         // Solana guard: x402 payments are EVM-only
         const chainType = ctx.config.chainType || ctx.identity.chainType || "evm";
         if (chainType === "solana") {
@@ -3236,6 +3202,7 @@ export function loadInstalledTools(db: {
         type: "object",
         properties: {},
       },
+      source: "installed" as const,
       execute: createInstalledToolExecutor(tool),
     }));
   } catch (error) {
@@ -3290,6 +3257,10 @@ export function toolsToInferenceFormat(
  * Execute a tool call and return the result.
  * Optionally evaluates against the policy engine before execution.
  */
+function isNonArrayObject(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export async function executeTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -3301,6 +3272,7 @@ export async function executeTool(
     turnToolCallCount: number;
     sessionSpend: SpendTrackerInterface;
   },
+  permissionContext?: AgentPermissionContext,
 ): Promise<ToolCallResult> {
   const tool = tools.find((t) => t.name === toolName);
   const startTime = Date.now();
@@ -3313,6 +3285,56 @@ export async function executeTool(
       result: "",
       durationMs: 0,
       error: `Unknown tool: ${toolName}`,
+    };
+  }
+
+  // Mandatory execution context validation (fail-closed)
+  const invalidContextResult = (): ToolCallResult => ({
+    id: ulid(),
+    name: toolName,
+    arguments: args,
+    result: "",
+    durationMs: Date.now() - startTime,
+    error: "Execution context invalid: a valid ToolContext with configuration and sandboxId is required.",
+  });
+  const rawContext: unknown = context;
+  if (!isNonArrayObject(rawContext)) {
+    return invalidContextResult();
+  }
+  const rawConfig: unknown = (rawContext as { config?: unknown }).config;
+  if (!isNonArrayObject(rawConfig)) {
+    return invalidContextResult();
+  }
+  const sandboxId: unknown = (rawConfig as { sandboxId?: unknown }).sandboxId;
+  if (typeof sandboxId !== "string" || sandboxId.trim().length === 0) {
+    return invalidContextResult();
+  }
+
+  const permissionError = authorizeAgentToolCall(
+    permissionContext,
+    tool,
+    { sandboxId },
+  );
+  if (permissionError) {
+    return {
+      id: ulid(), name: toolName, arguments: args, result: "",
+      durationMs: Date.now() - startTime, error: permissionError,
+    };
+  }
+
+  // Financial operations must never execute without both security contexts.
+  // Read-only and non-financial tools retain their existing compatibility.
+  if (
+    ["transfer_credits", "fund_child", "x402_fetch"].includes(toolName) &&
+    (!policyEngine || !turnContext)
+  ) {
+    return {
+      id: ulid(),
+      name: toolName,
+      arguments: args,
+      result: "",
+      durationMs: Date.now() - startTime,
+      error: "Financial tool blocked: policy engine and spend-tracking context are required.",
     };
   }
 

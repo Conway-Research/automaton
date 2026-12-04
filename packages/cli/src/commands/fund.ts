@@ -6,6 +6,14 @@
 
 import { loadConfig } from "@conway/automaton/config.js";
 
+// Independent financial lockdown: do not remove during the security audit.
+const FINANCIAL_AUDIT_LOCKDOWN = true;
+
+if (FINANCIAL_AUDIT_LOCKDOWN) {
+  console.error("Blocked: credit transfers are disabled during the ExnessAI security audit.");
+  process.exit(1);
+}
+
 const args = process.argv.slice(3);
 const amount = args[0];
 const toIndex = args.indexOf("--to");

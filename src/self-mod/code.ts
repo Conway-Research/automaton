@@ -177,9 +177,19 @@ export function isProtectedFile(filePath: string): boolean {
         resolved === pattern) {
       return true;
     }
-    // Handle absolute patterns like /etc/systemd
-    if (pattern.startsWith("/") && resolved.startsWith(pattern)) {
-      return true;
+    // Handle absolute patterns across Windows and POSIX path formats.
+    if (pattern.startsWith("/")) {
+      const normalizedResolved = resolved.replace(/\\/g, "/");
+      const pathWithoutDrive = normalizedResolved.replace(/^[A-Za-z]:/, "");
+      const normalizedPattern = pattern.replace(/\\/g, "/").replace(/\/+$/, "");
+
+      // Require an exact match or a directory boundary.
+      if (
+        pathWithoutDrive === normalizedPattern ||
+        pathWithoutDrive.startsWith(normalizedPattern + "/")
+      ) {
+        return true;
+      }
     }
   }
 

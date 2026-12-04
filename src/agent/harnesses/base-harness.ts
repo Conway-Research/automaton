@@ -2,6 +2,7 @@ import { createLogger } from "../../observability/logger.js";
 import type { ChatMessage, InferenceToolCall } from "../../types.js";
 import type { TaskNode, TaskResult } from "../../orchestration/task-graph.js";
 import { LoopDetector } from "../loop-detector.js";
+import { authorizeAgentToolCall } from "../permissions.js";
 import type {
   AgentHarness,
   HarnessContext,
@@ -11,6 +12,108 @@ import type {
 const logger = createLogger("harness.base");
 const MAX_CONSECUTIVE_INFERENCE_ERRORS = 3;
 const MAX_TOOL_OUTPUT_LENGTH = 16_000;
+
+export interface HarnessValidationOptions {
+  readonly requireConfig: boolean;
+  readonly requireNonEmptySandboxId: boolean;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate required TaskNode and HarnessContext invariants fail-closed.
+ * Throws before budget mutation, prompt construction, inference, or tool execution.
+ */
+export function validateHarnessInputs(
+  task: unknown,
+  context: unknown,
+  options: HarnessValidationOptions,
+): void {
+  if (
+    !isPlainObject(task) ||
+    typeof task.id !== "string" ||
+    typeof task.goalId !== "string" ||
+    typeof task.title !== "string" ||
+    typeof task.description !== "string" ||
+    !Array.isArray(task.dependencies)
+  ) {
+    throw new Error(
+      "Execution context invalid: a valid TaskNode with id, goalId, title, description, and dependencies is required.",
+    );
+  }
+
+  if (!isPlainObject(context)) {
+    throw new Error(
+      "Execution context invalid: a valid HarnessContext object is required.",
+    );
+  }
+
+  if (options.requireConfig) {
+    if (
+      !isPlainObject(context.config) ||
+      typeof context.config.sandboxId !== "string"
+    ) {
+      throw new Error(
+        "Execution context invalid: a valid HarnessContext with configuration and string sandboxId is required.",
+      );
+    }
+    if (
+      options.requireNonEmptySandboxId &&
+      context.config.sandboxId.trim().length === 0
+    ) {
+      throw new Error(
+        "Execution context invalid: a valid HarnessContext with configuration and non-empty sandboxId is required.",
+      );
+    }
+  }
+
+  const budget = context.budget;
+  if (
+    !isPlainObject(budget) ||
+    typeof budget.maxTurns !== "number" || !Number.isFinite(budget.maxTurns) ||
+    typeof budget.maxCostCents !== "number" || !Number.isFinite(budget.maxCostCents) ||
+    typeof budget.timeoutMs !== "number" || !Number.isFinite(budget.timeoutMs) ||
+    typeof budget.turnsUsed !== "number" || !Number.isFinite(budget.turnsUsed) ||
+    typeof budget.costUsedCents !== "number" || !Number.isFinite(budget.costUsedCents)
+  ) {
+    throw new Error(
+      "Execution context invalid: a valid HarnessContext budget is required.",
+    );
+  }
+
+  const inference = context.inference;
+  if (!isPlainObject(inference) || typeof inference.chat !== "function") {
+    throw new Error(
+      "Execution context invalid: a valid HarnessContext inference client is required.",
+    );
+  }
+
+  const abortSignal = context.abortSignal;
+  if (
+    typeof abortSignal !== "object" ||
+    abortSignal === null ||
+    typeof (abortSignal as { aborted?: unknown }).aborted !== "boolean"
+  ) {
+    throw new Error(
+      "Execution context invalid: a valid HarnessContext abortSignal is required.",
+    );
+  }
+
+  const wisdom = context.wisdom;
+  if (
+    !isPlainObject(wisdom) ||
+    !Array.isArray(wisdom.conventions) ||
+    !Array.isArray(wisdom.successes) ||
+    !Array.isArray(wisdom.failures) ||
+    !Array.isArray(wisdom.gotchas)
+  ) {
+    throw new Error(
+      "Execution context invalid: a valid HarnessContext wisdom state is required.",
+    );
+  }
+}
 
 export abstract class BaseHarness implements AgentHarness {
   abstract readonly id: string;
@@ -23,6 +126,10 @@ export abstract class BaseHarness implements AgentHarness {
   protected artifacts: string[] = [];
 
   async initialize(task: TaskNode, context: HarnessContext): Promise<void> {
+    validateHarnessInputs(task, context, {
+      requireConfig: true,
+      requireNonEmptySandboxId: false,
+    });
     this.task = task;
     this.context = context;
     this.loopDetector = new LoopDetector({
@@ -87,7 +194,15 @@ export abstract class BaseHarness implements AgentHarness {
     return lines.join("\n");
   }
 
+  protected validateExecutionContext(): void {
+    validateHarnessInputs(this.task, this.context, {
+      requireConfig: true,
+      requireNonEmptySandboxId: true,
+    });
+  }
+
   async execute(): Promise<TaskResult> {
+    this.validateExecutionContext();
     this.context.budget.startedAt = Date.now();
 
     const tools = this.getToolDefs();
@@ -173,7 +288,14 @@ export abstract class BaseHarness implements AgentHarness {
             output = `Error: Unknown tool '${toolCall.function.name}'. Available tools: ${tools.map((entry) => entry.name).join(", ")}`;
             logger.warn(`[${this.id}] Unknown tool: ${toolCall.function.name}`);
           } else {
-            try {
+            const permissionError = authorizeAgentToolCall(
+              { role: this.task.agentRole },
+              { name: tool.name, category: tool.category, source: tool.source },
+              { sandboxId: this.context.config.sandboxId },
+            );
+            if (permissionError) {
+              output = `Blocked: ${permissionError}`;
+            } else try {
               const args = typeof toolCall.function.arguments === "string"
                 ? JSON.parse(toolCall.function.arguments)
                 : toolCall.function.arguments;

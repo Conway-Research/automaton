@@ -141,6 +141,8 @@ export interface TokenUsage {
 
 export interface AutomatonTool {
   name: string;
+  /** Set by the loader for dynamically installed tools; never trusted from model input. */
+  source?: "installed";
   description: string;
   parameters: Record<string, unknown>;
   execute: (

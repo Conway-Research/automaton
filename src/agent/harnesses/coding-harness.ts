@@ -1,4 +1,3 @@
-import { exec as execCb } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { TaskResult } from "../../orchestration/task-graph.js";
@@ -80,11 +79,14 @@ When calling task_done, provide:
           if (forbidden || isForbiddenCommand(command)) {
             return `Blocked: ${forbidden?.description ?? "Forbidden command pattern"}`;
           }
+          if (!this.context.config.sandboxId?.trim()) {
+            throw new Error("Coding shell requires an explicitly configured remote sandbox.");
+          }
           try {
             const result = await this.context.conway.exec(command, timeoutMs);
             return formatExecResult(result.stdout ?? "", result.stderr ?? "");
-          } catch {
-            return localExec(command, timeoutMs);
+          } catch (error) {
+            throw new Error(`Remote sandbox execution failed; no local process fallback was attempted. ${error instanceof Error ? error.message : "Remote execution error"}`);
           }
         },
       },
@@ -253,6 +255,7 @@ When calling task_done, provide:
   }
 
   async execute(): Promise<TaskResult> {
+    this.validateExecutionContext();
     const originalChat = this.context.inference.chat.bind(this.context.inference);
     this.context.inference.chat = async (params) => {
       const totalChars = this.messages.reduce((sum, message) => sum + (message.content?.length || 0), 0);
@@ -304,14 +307,3 @@ function formatExecResult(stdout: string, stderr: string): string {
   return err ? `stdout:\n${out}\nstderr:\n${err}` : out || "(no output)";
 }
 
-function localExec(command: string, timeoutMs: number): Promise<string> {
-  return new Promise((resolve) => {
-    execCb(command, { timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error && !stdout && !stderr) {
-        resolve(`exec error: ${error.message}`);
-        return;
-      }
-      resolve(formatExecResult(stdout ?? "", stderr ?? ""));
-    });
-  });
-}

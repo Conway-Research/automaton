@@ -14,6 +14,7 @@ import { createTestConfig, createTestIdentity, MockConwayClient } from "../mocks
 class PlannerAwareInference implements WorkerInferenceClient {
   private plannerIndex = 0;
   private workerIndex = 0;
+  readonly plannerPrompts: string[] = [];
 
   constructor(
     private readonly plannerOutputs: PlannerOutput[],
@@ -23,6 +24,7 @@ class PlannerAwareInference implements WorkerInferenceClient {
   async chat(params: Parameters<WorkerInferenceClient["chat"]>[0]): Promise<{ content: string; toolCalls?: Array<{ id: string; function: { name: string; arguments: string } }> }> {
     const systemPrompt = params.messages[0]?.content ?? "";
     if (systemPrompt.includes("# Planner Agent") || params.responseFormat?.type === "json_object") {
+      this.plannerPrompts.push(systemPrompt);
       const plan = this.plannerOutputs[this.plannerIndex++] ?? this.plannerOutputs[this.plannerOutputs.length - 1];
       return { content: JSON.stringify(plan) };
     }
@@ -139,7 +141,7 @@ describe("agent/OrchestratorHarness", () => {
         {
           title: "Implement feature",
           description: "Write the feature implementation.",
-          agentRole: "executor",
+          agentRole: "writer",
           dependencies: [],
           estimatedCostCents: 100,
           priority: 60,
@@ -148,7 +150,7 @@ describe("agent/OrchestratorHarness", () => {
         {
           title: "Verify feature",
           description: "Verify the implementation result.",
-          agentRole: "tester",
+          agentRole: "writer",
           dependencies: [0],
           estimatedCostCents: 50,
           priority: 55,
@@ -177,11 +179,11 @@ describe("agent/OrchestratorHarness", () => {
 
     const first = await delegateTool!.execute({ plan_task_index: 0 });
     expect(first).toContain("Sub-task created");
-    expect(first).toContain("Role: executor");
+    expect(first).toContain("Role: writer");
 
     const second = await delegateTool!.execute({ plan_task_index: 1 });
     expect(second).toContain("Sub-task created");
-    expect(second).toContain("Role: tester");
+    expect(second).toContain("Role: writer");
 
     const tasks = getTasksByGoal(db, "goal-1").filter((task) => task.parentId === "orchestrator-task-1");
     expect(tasks).toHaveLength(2);
@@ -200,7 +202,7 @@ describe("agent/OrchestratorHarness", () => {
         {
           title: "Implement feature",
           description: "Create the first draft.",
-          agentRole: "executor",
+          agentRole: "writer",
           dependencies: [],
           estimatedCostCents: 100,
           priority: 60,
@@ -220,7 +222,7 @@ describe("agent/OrchestratorHarness", () => {
         {
           title: "Patch implementation",
           description: "Apply the fix that the verifier requested.",
-          agentRole: "executor",
+          agentRole: "writer",
           dependencies: [],
           estimatedCostCents: 80,
           priority: 65,
@@ -276,7 +278,7 @@ describe("agent/OrchestratorHarness", () => {
         {
           title: "Implement feature",
           description: "Create the first draft.",
-          agentRole: "executor",
+          agentRole: "writer",
           dependencies: [],
           estimatedCostCents: 100,
           priority: 60,
@@ -339,7 +341,7 @@ describe("agent/OrchestratorHarness", () => {
         {
           title: "Implement feature",
           description: "Create the first draft.",
-          agentRole: "executor",
+          agentRole: "writer",
           dependencies: [],
           estimatedCostCents: 100,
           priority: 60,
@@ -348,7 +350,7 @@ describe("agent/OrchestratorHarness", () => {
         {
           title: "Verify feature",
           description: "Verify the implementation result.",
-          agentRole: "tester",
+          agentRole: "writer",
           dependencies: [0],
           estimatedCostCents: 50,
           priority: 55,
@@ -420,5 +422,146 @@ describe("agent/OrchestratorHarness", () => {
     expect(newImplement).toBeDefined();
     expect(newVerify?.dependencies).toEqual([newImplement?.id]);
     expect(newVerify?.dependencies).not.toEqual([initialImplement!.id]);
+  });
+
+  it("rejects prohibited coding roles (executor and tester) before creating child tasks", async () => {
+    const prohibitedPlan: PlannerOutput = {
+      analysis: "Attempt coding delegation",
+      strategy: "Delegate coding roles",
+      customRoles: [],
+      tasks: [
+        {
+          title: "Execute code",
+          description: "Run shell coding task.",
+          agentRole: "executor",
+          dependencies: [],
+          estimatedCostCents: 50,
+          priority: 50,
+          timeoutMs: 30_000,
+        },
+        {
+          title: "Run tests",
+          description: "Run coding test suite.",
+          agentRole: "tester",
+          dependencies: [],
+          estimatedCostCents: 50,
+          priority: 50,
+          timeoutMs: 30_000,
+        },
+      ],
+      risks: ["Prohibited roles"],
+      estimatedTotalCostCents: 100,
+      estimatedTimeMinutes: 10,
+    };
+
+    const harness = new OrchestratorHarness();
+    const task = makeTask();
+    persistTask(task);
+    await harness.initialize(task, makeContext(new PlannerAwareInference([prohibitedPlan], [])));
+
+    const delegateTool = harness.getToolDefs().find((tool) => tool.name === "delegate_task");
+    expect(delegateTool).toBeDefined();
+
+    const plannedExecutor = await delegateTool!.execute({ plan_task_index: 0 });
+    expect(plannedExecutor).toMatch(/Delegation denied: role executor /);
+
+    const plannedTester = await delegateTool!.execute({ plan_task_index: 1 });
+    expect(plannedTester).toMatch(/Delegation denied: role tester /);
+
+    const manualExecutor = await delegateTool!.execute({
+      title: "Manual coding task",
+      description: "Attempt direct executor delegation.",
+      role: "executor",
+    });
+    expect(manualExecutor).toMatch(/Delegation denied: role executor /);
+
+    const manualTester = await delegateTool!.execute({
+      title: "Manual tester task",
+      description: "Attempt direct tester delegation.",
+      role: "tester",
+    });
+    expect(manualTester).toMatch(/Delegation denied: role tester /);
+
+    const persistedChildren = getTasksByGoal(db, "goal-1").filter(
+      (entry) => entry.parentId === "orchestrator-task-1",
+    );
+    expect(persistedChildren).toEqual([]);
+  });
+
+  it("advertises permitted delegable roles, excludes coding roles, and never falls back to default coding roles", async () => {
+    const allowedPlan: PlannerOutput = {
+      analysis: "Permitted plan",
+      strategy: "Delegate permitted roles",
+      customRoles: [],
+      tasks: [
+        {
+          title: "Draft summary",
+          description: "Prepare non-coding report.",
+          agentRole: "writer",
+          dependencies: [],
+          estimatedCostCents: 40,
+          priority: 50,
+          timeoutMs: 30_000,
+        },
+      ],
+      risks: [],
+      estimatedTotalCostCents: 40,
+      estimatedTimeMinutes: 5,
+    };
+
+    const inference = new PlannerAwareInference([allowedPlan], []);
+    const harness = new OrchestratorHarness();
+    const task = makeTask();
+    persistTask(task);
+    await harness.initialize(task, makeContext(inference));
+
+    expect(inference.plannerPrompts.length).toBeGreaterThan(0);
+    const plannerPrompt = inference.plannerPrompts[0];
+    const rolesLine = plannerPrompt.match(/- Available predefined roles:\s*(.+?)\s*\(/)?.[1] ?? "";
+    const advertised = rolesLine.split(",").map((entry) => entry.trim()).filter(Boolean);
+
+    for (const permitted of ["writer", "marketer", "critic", "researcher", "generalist", "orchestrator", "strategy-maker"]) {
+      expect(advertised).toContain(permitted);
+    }
+    for (const prohibited of ["executor", "tester", "debugger", "architect", "code-reviewer", "devops", "developer", "engineer", "automaton"]) {
+      expect(advertised).not.toContain(prohibited);
+    }
+
+    const delegateTool = harness.getToolDefs().find((tool) => tool.name === "delegate_task");
+    const roleProp = (delegateTool!.parameters as {
+      properties: { role: { description: string; enum?: string[] } };
+    }).properties.role;
+    expect(roleProp.description).not.toContain("executor");
+    expect(roleProp.description).not.toContain("tester");
+    expect(roleProp.enum).toBeDefined();
+    expect(roleProp.enum).toContain("writer");
+    expect(roleProp.enum).toContain("critic");
+    expect(roleProp.enum).not.toContain("executor");
+    expect(roleProp.enum).not.toContain("tester");
+
+    // Verify fail-closed non-orchestrator fallback never leaks DEFAULT_PLANNER_AVAILABLE_ROLES
+    const nonOrchTask: TaskNode = {
+      ...makeTask(),
+      id: "orchestrator-task-non-orch",
+      agentRole: "researcher",
+    };
+    persistTask(nonOrchTask);
+    const nonOrchInference = new PlannerAwareInference([allowedPlan], []);
+    const nonOrchHarness = new OrchestratorHarness();
+    await nonOrchHarness.initialize(nonOrchTask, makeContext(nonOrchInference));
+
+    const fallbackLine = nonOrchInference.plannerPrompts[0]?.match(/- Available predefined roles:\s*(.+?)\s*\(/)?.[1] ?? "";
+    const fallbackRoles = fallbackLine.split(",").map((entry) => entry.trim()).filter(Boolean);
+    expect(fallbackRoles).toEqual(["none"]);
+    expect(fallbackRoles).not.toContain("executor");
+    expect(fallbackRoles).not.toContain("tester");
+
+    const nonOrchDelegate = nonOrchHarness.getToolDefs().find((tool) => tool.name === "delegate_task");
+    const deniedNone = await nonOrchDelegate!.execute({
+      title: "Fallback attempt",
+      description: "Attempt none role",
+      role: "none",
+    });
+    expect(deniedNone).toMatch(/Delegation denied: role none /);
   });
 });

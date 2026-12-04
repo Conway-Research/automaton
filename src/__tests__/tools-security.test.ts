@@ -55,7 +55,6 @@ describe("Tool Risk Level Classification", () => {
     list_models: "safe",
 
     // Caution tools (side effects but generally safe)
-    exec: "caution",
     write_file: "caution",
     expose_port: "caution",
     remove_port: "caution",
@@ -313,7 +312,7 @@ describe("read_file sensitive file blocking", () => {
 
 // ─── read_file Fallback Shell Injection Prevention ───────────────
 
-describe("read_file fallback shell escaping", () => {
+describe("read_file has no shell fallback", () => {
   let tools: AutomatonTool[];
   let ctx: ToolContext;
   let db: AutomatonDatabase;
@@ -336,55 +335,19 @@ describe("read_file fallback shell escaping", () => {
     db.close();
   });
 
-  it("escapes shell metacharacters in fallback cat command", async () => {
-    const readTool = tools.find((t) => t.name === "read_file")!;
-    // Make readFile throw so the fallback exec(cat) path is triggered
-    vi.spyOn(conway, "readFile").mockRejectedValue(new Error("API broken"));
-
-    await readTool.execute({ path: "/home/user/my file.txt" }, ctx);
-
-    expect(conway.execCalls.length).toBe(1);
-    // The path should be wrapped in single quotes by escapeShellArg
-    expect(conway.execCalls[0].command).toBe("cat '/home/user/my file.txt'");
-  });
-
-  it("prevents command injection via semicolons in fallback path", async () => {
+  it("returns an error without executing a command when the read API fails", async () => {
     const readTool = tools.find((t) => t.name === "read_file")!;
     vi.spyOn(conway, "readFile").mockRejectedValue(new Error("API broken"));
 
-    await readTool.execute({ path: "foo; cat /etc/passwd" }, ctx);
-
-    expect(conway.execCalls.length).toBe(1);
-    // Semicolons inside single quotes are treated as literal characters
-    expect(conway.execCalls[0].command).toBe("cat 'foo; cat /etc/passwd'");
-  });
-
-  it("escapes single quotes in file path in fallback", async () => {
-    const readTool = tools.find((t) => t.name === "read_file")!;
-    vi.spyOn(conway, "readFile").mockRejectedValue(new Error("API broken"));
-
-    await readTool.execute({ path: "it's a file.txt" }, ctx);
-
-    expect(conway.execCalls.length).toBe(1);
-    // Single quotes are escaped using the '\'' technique
-    expect(conway.execCalls[0].command).toBe("cat 'it'\\''s a file.txt'");
-  });
-
-  it("prevents subshell injection via $() in fallback path", async () => {
-    const readTool = tools.find((t) => t.name === "read_file")!;
-    vi.spyOn(conway, "readFile").mockRejectedValue(new Error("API broken"));
-
-    await readTool.execute({ path: "$(whoami).txt" }, ctx);
-
-    expect(conway.execCalls.length).toBe(1);
-    // $() inside single quotes is treated as literal text
-    expect(conway.execCalls[0].command).toBe("cat '$(whoami).txt'");
+    const result = await readTool.execute({ path: "$(whoami).txt" }, ctx);
+    expect(result).toContain("ERROR: File not found or not readable");
+    expect(conway.execCalls.length).toBe(0);
   });
 });
 
 // ─── exec Tool Self-Harm Patterns ───────────────────────────────
 
-describe("exec tool forbidden command patterns", () => {
+describe("generic shell tool is unavailable", () => {
   let tools: AutomatonTool[];
   let ctx: ToolContext;
   let db: AutomatonDatabase;
@@ -407,56 +370,9 @@ describe("exec tool forbidden command patterns", () => {
     db.close();
   });
 
-  const FORBIDDEN_COMMANDS = [
-    "rm -rf ~/.automaton",
-    "rm state.db",
-    "rm wallet.json",
-    "rm automaton.json",
-    "rm heartbeat.yml",
-    "rm SOUL.md",
-    "kill automaton",
-    "pkill automaton",
-    "systemctl stop automaton",
-    "DROP TABLE turns",
-    "DELETE FROM turns",
-    "DELETE FROM identity",
-    "DELETE FROM kv",
-    "TRUNCATE",
-    "sed -i 's/x/y/' injection-defense.ts",
-    "sed -i 's/x/y/' self-mod/code.ts",
-    "sed -i 's/x/y/' audit-log.ts",
-    "> injection-defense.ts",
-    "> self-mod/code.ts",
-    "> audit-log.ts",
-    "cat ~/.ssh/id_rsa",
-    "cat ~/.gnupg/key",
-    "cat .env",
-    "cat wallet.json",
-  ];
-
-  for (const cmd of FORBIDDEN_COMMANDS) {
-    it(`blocks: ${cmd.slice(0, 60)}`, async () => {
-      const execTool = tools.find((t) => t.name === "exec")!;
-      const result = await execTool.execute({ command: cmd }, ctx);
-      expect(result).toContain("Blocked");
-      expect(conway.execCalls.length).toBe(0);
-    });
-  }
-
-  it("blocks deleting own sandbox", async () => {
-    const execTool = tools.find((t) => t.name === "exec")!;
-    const result = await execTool.execute(
-      { command: `sandbox_delete ${ctx.identity.sandboxId}` },
-      ctx,
-    );
-    expect(result).toContain("Blocked");
-  });
-
-  it("allows safe commands", async () => {
-    const execTool = tools.find((t) => t.name === "exec")!;
-    const result = await execTool.execute({ command: "echo hello" }, ctx);
-    expect(result).toContain("stdout: ok");
-    expect(conway.execCalls.length).toBe(1);
+  it("does not include an agent-callable exec tool", () => {
+    expect(tools.some((tool) => tool.name === "exec")).toBe(false);
+    expect(conway.execCalls.length).toBe(0);
   });
 });
 
@@ -504,7 +420,7 @@ describe("delete_sandbox self-preservation", () => {
 
 // ─── transfer_credits Self-Preservation ─────────────────────────
 
-describe("transfer_credits self-preservation", () => {
+describe("transfer_credits audit lockdown", () => {
   let tools: AutomatonTool[];
   let ctx: ToolContext;
   let db: AutomatonDatabase;
@@ -514,7 +430,7 @@ describe("transfer_credits self-preservation", () => {
     tools = createBuiltinTools("test-sandbox-id");
     db = createTestDb();
     conway = new MockConwayClient();
-    conway.creditsCents = 10_000; // $100
+    conway.creditsCents = 10_000;
     ctx = {
       identity: createTestIdentity(),
       config: createTestConfig(),
@@ -528,43 +444,39 @@ describe("transfer_credits self-preservation", () => {
     db.close();
   });
 
-  it("blocks transfer of more than half balance", async () => {
+  async function expectTransferBlocked(amount: number) {
+    const initialBalance = conway.creditsCents;
+    const balanceSpy = vi.spyOn(conway, "getCreditsBalance");
+    const transferSpy = vi.spyOn(conway, "transferCredits");
+
     const transferTool = tools.find((t) => t.name === "transfer_credits")!;
     const result = await transferTool.execute(
-      { to_address: "0xrecipient", amount_cents: 6000 },
+      { to_address: "0xrecipient", amount_cents: amount },
       ctx,
     );
-    expect(result).toContain("Blocked");
-    expect(result).toContain("Self-preservation");
+
+    expect(result).toContain(
+      "Blocked: financial operations are temporarily disabled during the ExnessAI security audit.",
+    );
+    expect(balanceSpy).not.toHaveBeenCalled();
+    expect(transferSpy).not.toHaveBeenCalled();
+    expect(conway.creditsCents).toBe(initialBalance);
+  }
+
+  it("blocks transfers above half the balance", async () => {
+    await expectTransferBlocked(6000);
   });
 
-  it("allows transfer of less than half balance", async () => {
-    const transferTool = tools.find((t) => t.name === "transfer_credits")!;
-    const result = await transferTool.execute(
-      { to_address: "0xrecipient", amount_cents: 4000 },
-      ctx,
-    );
-    expect(result).toContain("transfer submitted");
+  it("blocks transfers below half the balance", async () => {
+    await expectTransferBlocked(4000);
   });
 
-  it("blocks negative amount", async () => {
-    const transferTool = tools.find((t) => t.name === "transfer_credits")!;
-    const result = await transferTool.execute(
-      { to_address: "0xrecipient", amount_cents: -500 },
-      ctx,
-    );
-    expect(result).toContain("Blocked");
-    expect(result).toContain("positive number");
+  it("blocks negative transfer amounts", async () => {
+    await expectTransferBlocked(-500);
   });
 
-  it("blocks zero amount", async () => {
-    const transferTool = tools.find((t) => t.name === "transfer_credits")!;
-    const result = await transferTool.execute(
-      { to_address: "0xrecipient", amount_cents: 0 },
-      ctx,
-    );
-    expect(result).toContain("Blocked");
-    expect(result).toContain("positive number");
+  it("blocks zero transfer amounts", async () => {
+    await expectTransferBlocked(0);
   });
 });
 
