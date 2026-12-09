@@ -6,6 +6,7 @@ import type {
   ConwayClient,
 } from "../types.js";
 import type { AgentTracker, FundingProtocol } from "./types.js";
+import { isTransferSuccessful } from "../conway/client.js";
 
 const IDLE_STATUSES = new Set<ChildStatus>(["running", "healthy"]);
 
@@ -154,12 +155,4 @@ export class SimpleFundingProtocol implements FundingProtocol {
 
     return row?.funded_amount_cents ?? 0;
   }
-}
-
-function isTransferSuccessful(status: string): boolean {
-  const normalized = status.trim().toLowerCase();
-  return normalized.length > 0
-    && !normalized.includes("fail")
-    && !normalized.includes("error")
-    && !normalized.includes("reject");
 }

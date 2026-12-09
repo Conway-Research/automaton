@@ -35,6 +35,24 @@ interface ConwayClientOptions {
   sandboxId: string;
 }
 
+/**
+ * Interpret a CreditTransferResult status from the Conway credits API.
+ *
+ * The transfer endpoint can respond 200 with a terminal failure status
+ * (e.g. "failed", "rejected") when async settlement or on-chain execution
+ * rejects the transfer. Callers must gate ledger/state mutations on this
+ * check instead of assuming a returned result is a successful transfer.
+ */
+export function isTransferSuccessful(status: string): boolean {
+  const normalized = status.trim().toLowerCase();
+  return (
+    normalized.length > 0 &&
+    !normalized.includes("fail") &&
+    !normalized.includes("error") &&
+    !normalized.includes("reject")
+  );
+}
+
 export function createConwayClient(options: ConwayClientOptions): ConwayClient {
   const { apiUrl, apiKey } = options;
   // Normalize sandbox ID defensively so values like whitespace/"undefined"/"null"

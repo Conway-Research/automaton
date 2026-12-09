@@ -21,6 +21,7 @@ import type {
 } from "../types.js";
 import type { PolicyEngine } from "./policy-engine.js";
 import { sanitizeToolResult, sanitizeInput } from "./injection-defense.js";
+import { isTransferSuccessful } from "../conway/client.js";
 import { createLogger } from "../observability/logger.js";
 
 const logger = createLogger("tools");
@@ -1027,6 +1028,13 @@ Model: ${ctx.inference.getDefaultModel()}
           args.reason as string | undefined,
         );
 
+        // The API can respond 200 with a terminal failure status. Never
+        // record a transfer_out for a transfer that did not succeed — a
+        // phantom ledger entry corrupts the credit balance history.
+        if (!isTransferSuccessful(transfer.status)) {
+          return `Credit transfer FAILED: $${(amount / 100).toFixed(2)} to ${args.to_address} did not complete (status: ${transfer.status}, id: ${transfer.transferId || "n/a"}). No ledger entry recorded.`;
+        }
+
         const { ulid } = await import("ulid");
         ctx.db.insertTransaction({
           id: ulid(),
@@ -1764,6 +1772,13 @@ Model: ${ctx.inference.getDefaultModel()}
           amount,
           `fund child ${child.id}`,
         );
+
+        // A 200 response can still carry a terminal failure status. Do not
+        // record the transfer, credit the child, or advance its lifecycle
+        // unless the transfer actually succeeded.
+        if (!isTransferSuccessful(transfer.status)) {
+          return `Funding FAILED: transfer of $${(amount / 100).toFixed(2)} to child ${child.name} (${child.id}) did not complete (status: ${transfer.status}, id: ${transfer.transferId || "n/a"}). No credits recorded.`;
+        }
 
         const { ulid } = await import("ulid");
         ctx.db.insertTransaction({

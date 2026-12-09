@@ -568,6 +568,134 @@ describe("transfer_credits self-preservation", () => {
   });
 });
 
+// ─── transfer_credits / fund_child Ledger Integrity ─────────────
+// The credits API can respond 200 with a terminal failure status
+// ("failed", "rejected", ...). Failed transfers must never be recorded
+// as transfer_out ledger entries or credited to children.
+
+describe("transfer ledger integrity", () => {
+  let tools: AutomatonTool[];
+  let db: AutomatonDatabase;
+
+  beforeEach(() => {
+    tools = createBuiltinTools("test-sandbox-id");
+    db = createTestDb();
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  function makeCtx(conway: MockConwayClient): ToolContext {
+    return {
+      identity: createTestIdentity(),
+      config: createTestConfig(),
+      db,
+      conway,
+      inference: new MockInferenceClient(),
+    };
+  }
+
+  function conwayWithTransferStatus(status: string): MockConwayClient {
+    const conway = new MockConwayClient();
+    conway.creditsCents = 10_000;
+    vi.spyOn(conway, "transferCredits").mockResolvedValue({
+      transferId: "txn_test",
+      status,
+      toAddress: "0xrecipient",
+      amountCents: 4000,
+    });
+    return conway;
+  }
+
+  function insertWalletVerifiedChild(): void {
+    db.insertChild({
+      id: "child-1",
+      name: "test-child",
+      address: "0x1111111111111111111111111111111111111111",
+      sandboxId: "child-sandbox",
+      genesisPrompt: "test child",
+      fundedAmountCents: 0,
+      status: "wallet_verified",
+      createdAt: new Date().toISOString(),
+      chainType: "evm",
+    });
+  }
+
+  const FAILURE_STATUSES = ["failed", "rejected", "error", "FAILED", ""];
+
+  it.each(FAILURE_STATUSES)(
+    "transfer_credits records no ledger entry when transfer status is '%s'",
+    async (status) => {
+      const ctx = makeCtx(conwayWithTransferStatus(status));
+      const transferTool = tools.find((t) => t.name === "transfer_credits")!;
+      const result = await transferTool.execute(
+        { to_address: "0xrecipient", amount_cents: 4000 },
+        ctx,
+      );
+      expect(result).toContain("FAILED");
+      expect(db.getRecentTransactions(10)).toHaveLength(0);
+    },
+  );
+
+  it("transfer_credits records a transfer_out entry for a successful transfer", async () => {
+    const conway = new MockConwayClient();
+    conway.creditsCents = 10_000;
+    const ctx = makeCtx(conway);
+    const transferTool = tools.find((t) => t.name === "transfer_credits")!;
+    const result = await transferTool.execute(
+      { to_address: "0xrecipient", amount_cents: 4000 },
+      ctx,
+    );
+    expect(result).toContain("transfer submitted");
+    const txns = db.getRecentTransactions(10);
+    expect(txns).toHaveLength(1);
+    expect(txns[0].type).toBe("transfer_out");
+    expect(txns[0].amountCents).toBe(4000);
+  });
+
+  it.each(FAILURE_STATUSES)(
+    "fund_child records nothing and does not credit the child when transfer status is '%s'",
+    async (status) => {
+      const ctx = makeCtx(conwayWithTransferStatus(status));
+      insertWalletVerifiedChild();
+
+      const fundTool = tools.find((t) => t.name === "fund_child")!;
+      const result = await fundTool.execute(
+        { child_id: "child-1", amount_cents: 2000 },
+        ctx,
+      );
+      expect(result).toContain("FAILED");
+      expect(db.getRecentTransactions(10)).toHaveLength(0);
+
+      const child = db.getChildById("child-1");
+      expect(child?.fundedAmountCents).toBe(0);
+      // Lifecycle must not advance on a failed transfer.
+      expect(child?.status).toBe("wallet_verified");
+    },
+  );
+
+  it("fund_child records the transfer and credits the child on success", async () => {
+    const conway = new MockConwayClient();
+    conway.creditsCents = 10_000;
+    const ctx = makeCtx(conway);
+    insertWalletVerifiedChild();
+
+    const fundTool = tools.find((t) => t.name === "fund_child")!;
+    const result = await fundTool.execute(
+      { child_id: "child-1", amount_cents: 2000 },
+      ctx,
+    );
+    expect(result).toContain("Funded child");
+    const txns = db.getRecentTransactions(10);
+    expect(txns).toHaveLength(1);
+    expect(txns[0].type).toBe("transfer_out");
+
+    const child = db.getChildById("child-1");
+    expect(child?.fundedAmountCents).toBe(2000);
+  });
+});
+
 // ─── Tool Category Checks ───────────────────────────────────────
 
 describe("Tool category assignments", () => {
