@@ -218,7 +218,10 @@ export function showFundingPanel(address: string, chainType: ChainType = "evm"):
   const bridge = chainType === "solana"
     ? "https://www.bitpont.com/bridge/base/usdc/solana/usdc/#bridgeTicket"
     : "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket";
-  const w = Math.max(58, bridge.length + 4);
+  const bnb = chainType === "solana"
+    ? "https://www.bitpont.com/bridge/evm-56/usdc/solana/usdc/#bridgeTicket"
+    : "https://www.bitpont.com/bridge/evm-56/usdc/base/usdc/#bridgeTicket";
+  const w = Math.max(58, bridge.length + 4, bnb.length + 4);
   const pad = (s: string, len: number) => s + " ".repeat(Math.max(0, len - s.length));
 
   console.log(chalk.cyan(`  ${"╭" + "─".repeat(w) + "╮"}`));
@@ -235,6 +238,8 @@ export function showFundingPanel(address: string, chainType: ChainType = "evm"):
   console.log(chalk.cyan(`  │${pad(`     First bridge to your own ${usdcNetwork} wallet.`, w)}│`));
   console.log(chalk.cyan(`  │${pad("     Optional Bitpont bridge (fees may apply)", w)}│`));
   console.log(chalk.cyan(`  │${pad(`  ${bridge}`, w)}│`));
+  console.log(chalk.cyan(`  │${pad("     Binance-Peg USDC on BNB Smart Chain? Keep BNB for gas.", w)}│`));
+  console.log(chalk.cyan(`  │${pad(`  ${bnb}`, w)}│`));
   console.log(chalk.cyan(`  │${pad("     Check the recipient, minimum received and fees.", w)}│`));
   console.log(chalk.cyan(`  │${pad(`     Confirm USDC arrived in your own ${usdcNetwork} wallet.`, w)}│`));
   console.log(chalk.cyan(`  │${pad("     Send to the address above separately.", w)}│`));

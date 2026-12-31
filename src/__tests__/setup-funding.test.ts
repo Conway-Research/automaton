@@ -8,7 +8,7 @@ describe("setup funding panel", () => {
       "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket"],
     ["solana", "Solana", "Base", "a".repeat(44),
       "https://www.bitpont.com/bridge/base/usdc/solana/usdc/#bridgeTicket"],
-  ] as const)("shows only the route to the selected %s network", (chain, to, from, address, url) => {
+  ] as const)("shows only routes to the selected %s network", (chain, to, from, address, url) => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
       showFundingPanel(address, chain);
@@ -17,7 +17,7 @@ describe("setup funding panel", () => {
       expect(panel).toContain(`Address: ${address}`);
       expect(panel).toContain(`Send native USDC on ${to}`);
       expect(panel).toContain(`USDC on ${from}? Do not send it directly`);
-      expect(panel.match(/https:\/\/www\.bitpont\.com\/\S+/g)).toEqual([url]);
+      expect(panel.match(/https:\/\/www\.bitpont\.com\/\S+/g)).toEqual([url, `https://www.bitpont.com/bridge/evm-56/usdc/${to.toLowerCase()}/usdc/#bridgeTicket`]);
       expect(panel).toContain("fees may apply");
       expect(panel).toContain(`Confirm USDC arrived in your own ${to} wallet`);
       expect(panel).toContain("Send to the address above separately.");
