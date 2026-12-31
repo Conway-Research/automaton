@@ -212,22 +212,38 @@ export async function runSetupWizard(): Promise<AutomatonConfig> {
   return config;
 }
 
-function showFundingPanel(address: string, chainType: ChainType = "evm"): void {
-  const short = `${address.slice(0, 6)}...${address.slice(-5)}`;
+export function showFundingPanel(address: string, chainType: ChainType = "evm"): void {
   const usdcNetwork = chainType === "solana" ? "Solana" : "Base";
-  const w = 58;
+  const source = chainType === "solana" ? "Base" : "Ethereum";
+  const bridge = chainType === "solana"
+    ? "https://www.bitpont.com/bridge/base/usdc/solana/usdc/#bridgeTicket"
+    : "https://www.bitpont.com/bridge/ethereum/usdc/base/usdc/#bridgeTicket";
+  const bnb = chainType === "solana"
+    ? "https://www.bitpont.com/bridge/evm-56/usdc/solana/usdc/#bridgeTicket"
+    : "https://www.bitpont.com/bridge/evm-56/usdc/base/usdc/#bridgeTicket";
+  const w = Math.max(58, bridge.length + 4, bnb.length + 4);
   const pad = (s: string, len: number) => s + " ".repeat(Math.max(0, len - s.length));
 
   console.log(chalk.cyan(`  ${"╭" + "─".repeat(w) + "╮"}`));
   console.log(chalk.cyan(`  │${pad("  Fund your automaton", w)}│`));
   console.log(chalk.cyan(`  │${" ".repeat(w)}│`));
-  console.log(chalk.cyan(`  │${pad(`  Address: ${short}`, w)}│`));
+  console.log(chalk.cyan(`  │${pad(`  Address: ${address}`, w)}│`));
   console.log(chalk.cyan(`  │${pad(`  Chain: ${chainType === "solana" ? "Solana" : "EVM (Base)"}`, w)}│`));
   console.log(chalk.cyan(`  │${" ".repeat(w)}│`));
   console.log(chalk.cyan(`  │${pad("  1. Transfer Conway credits", w)}│`));
   console.log(chalk.cyan(`  │${pad("     conway credits transfer <address> <amount>", w)}│`));
   console.log(chalk.cyan(`  │${" ".repeat(w)}│`));
-  console.log(chalk.cyan(`  │${pad(`  2. Send USDC on ${usdcNetwork} to the address above`, w)}│`));
+  console.log(chalk.cyan(`  │${pad(`  2. Send native USDC on ${usdcNetwork} to the address above`, w)}│`));
+  console.log(chalk.cyan(`  │${pad(`     USDC on ${source}? Do not send it directly.`, w)}│`));
+  console.log(chalk.cyan(`  │${pad(`     First bridge to your own ${usdcNetwork} wallet.`, w)}│`));
+  console.log(chalk.cyan(`  │${pad("     Optional Bitpont bridge (fees may apply)", w)}│`));
+  console.log(chalk.cyan(`  │${pad(`  ${bridge}`, w)}│`));
+  console.log(chalk.cyan(`  │${pad("     Binance-Peg USDC on BNB Smart Chain? Keep BNB for gas.", w)}│`));
+  console.log(chalk.cyan(`  │${pad(`  ${bnb}`, w)}│`));
+  console.log(chalk.cyan(`  │${pad("     Check the recipient, minimum received and fees.", w)}│`));
+  console.log(chalk.cyan(`  │${pad(`     Confirm USDC arrived in your own ${usdcNetwork} wallet.`, w)}│`));
+  console.log(chalk.cyan(`  │${pad("     Send to the address above separately.", w)}│`));
+  console.log(chalk.cyan(`  │${pad("     Bridging alone does not buy Conway credits.", w)}│`));
   console.log(chalk.cyan(`  │${" ".repeat(w)}│`));
   console.log(chalk.cyan(`  │${pad("  3. Fund via Conway Cloud dashboard", w)}│`));
   console.log(chalk.cyan(`  │${pad("     https://app.conway.tech", w)}│`));
